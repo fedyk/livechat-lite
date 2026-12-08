@@ -1048,6 +1048,9 @@ export namespace v35 {
           group: number
           tags: string[]
           text: string
+          private: boolean
+          creation_date: number
+          created_by: string
         }
         group: number
       }
@@ -1062,6 +1065,9 @@ export namespace v35 {
           group: number
           tags: string[]
           text: string
+          private: boolean
+          creation_date: number
+          created_by: string
         }
         group: number
       }
@@ -3233,9 +3239,55 @@ export namespace v35 {
   }
 }
 
+export namespace v36 {
+  export namespace conf {
+    export interface CannedResponse {
+      id: number
+      text: string
+      tags: string[]
+      group_id: number
+      is_private: boolean
+      author_id: string
+      created_at: string
+      updated_at: string
+    }
+
+    export interface ListCannedResponsesPayload {
+      group_ids?: number[]
+      include_private?: boolean
+      include_all_private?: boolean
+      limit?: number
+      page_id?: string
+    }
+
+    export interface ListCannedResponsesResponse {
+      canned_responses: CannedResponse[]
+      found_canned_responses: number
+      next_page_id?: string
+    }
+
+    export function listCannedResponses(
+      accessToken: string,
+      payload: ListCannedResponsesPayload,
+      signal?: AbortSignal
+    ) {
+      return fetch(
+        "https://api.livechatinc.com/v3.6/configuration/action/list_canned_responses",
+        {
+          headers: getRequestHeaders(accessToken),
+          method: "POST",
+          body: JSON.stringify(payload),
+          signal,
+        }
+      ).then(parseResponse<ListCannedResponsesResponse>)
+    }
+  }
+}
+
 export namespace accounts {
   export interface GetAccountsUrlOptions {
     path?: "signout"
+    state?: string
     response_type: "token" | "code"
     client_id: string
     redirect_uri: string

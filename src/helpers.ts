@@ -1,6 +1,6 @@
 import type { ColorMode, Unsubscriber } from "./types.js";
-import { v35 } from "./livechat-api.js";
-import { PersistentState, State } from "./store.js";
+import { v35, v36 } from "./livechat-api.js";
+import { PersistentState } from "./store.js";
 import { ChatEntity, ChatRoute, SearchResult, SneakPeekAsEvent } from "./types.js"
 
 export function createUnsubscribers(...unsubscribers: Unsubscriber[]) {
@@ -1632,4 +1632,42 @@ export function getFileContentType(file: {
   }
 
   return file.content_type.trim().toLowerCase()
+}
+
+export function isCannedResponsesScopeError(error: unknown) {
+  return error instanceof ErrorWithType
+    && error.type === "authorization"
+    && error.message === "Missing scope `canned_responses--groups:ro`"
+}
+
+export function groupCannedResponses(cannedResponses: v36.conf.CannedResponse[]) {
+  const groups = new Map<number, v36.conf.CannedResponse[]>()
+
+  for (const c of cannedResponses) {
+    const group = groups.get(c.group_id)
+
+    if (group) {
+      group.push(c)
+    }
+    else {
+      groups.set(c.group_id, [c])
+    }
+  }
+  return groups
+}
+
+export function parseMulticastCannedResponse(content:
+  v35.agent.Multicast$CannedResponseUpdate["content"] |
+  v35.agent.Multicast$CannedResponseAdd["content"]
+): v36.conf.CannedResponse {
+  return {
+    id: content.canned_response.id,
+    text: content.canned_response.text,
+    tags: content.canned_response.tags,
+    group_id: content.group,
+    is_private: content.canned_response.private,
+    author_id: content.canned_response.created_by,
+    created_at: new Date(content.canned_response.creation_date * 1000).toISOString(),
+    updated_at: new Date().toISOString(),
+  }
 }

@@ -4,7 +4,7 @@ import * as dom from "./dom.js"
 import {
   createElement as h,
   createElementNS as svg,
-  createFragment as f,
+  createFragment as Fragment,
   createRef as Ref,
 } from "./dom.js"
 import * as helpers from "./helpers.js"
@@ -16,9 +16,9 @@ import {
   createAutoResize
 } from "./services.js"
 import { $Store, State } from "./store.js"
-import { v35 } from "./livechat-api.js"
+import { v35, v36 } from "./livechat-api.js"
 import { $CommandsController, createCommandsView } from "./commands.js"
-import type { CannedResponse, Unsubscriber } from "./types.js"
+import type { Unsubscriber } from "./types.js"
 import { BaseContext, ElementWithContext, list } from "./list.js"
 import { createMediaViewer, openMediaPreview } from "./media-viewer.js"
 import type {
@@ -1789,30 +1789,51 @@ function createChatBodyView(props: ChatBodyViewProps): ChatBodyView {
 
 type ComposerView = ReturnType<typeof createComposerView>
 
+type ComposerProps = {
+  chatId: string
+}
+
 let composerCounter = 0
 
-function createComposerView(props: {
-  chatId: string
-}, store = $Store(), controller = $Controller(), chatRouter = $ChatRouter()) {
+export function createComposerView(
+  props: ComposerProps,
+  store = $Store(),
+  controller = $Controller(),
+  chatRouter = $ChatRouter()
+) {
   const composerId = `composer_${++composerCounter}`
   const modeSelectRef = Ref<HTMLSelectElement>()
   const inputRef = Ref<HTMLTextAreaElement>()
   const sendButtonRef = Ref<HTMLButtonElement>()
   const fileInputRef = Ref<HTMLInputElement>()
   const composerActionsRef = Ref<ComposerActions>()
+  const cannedResponseNoticeRef = Ref<CannedResponseNotice>()
   const listeners = helpers.createUnsubscribers()
   let chatGroupIds: number[] = [0]
   let chatRoute = controller.getCurrentChatRoute(props.chatId)
   let autoResize: AutoResize | null = null
   let autocompleteKey = ""
   let autocompleteQuery = ""
-  let cannedResponses: Record<number, CannedResponse[]>
+  let cannedResponses: Map<number, v36.conf.CannedResponse[]> = new Map()
 
   const el = h("div", {
     className: helpers.cx("composer", {
       "composer--supervised": store.getComposerMode(props.chatId, chatRoute) === "note"
     })
   },
+    createCannedResponseNotice({
+      ref: cannedResponseNoticeRef,
+      onGrant() {
+        saveDraft()
+        controller.authorize()
+      },
+      onDismiss() {
+        store.dispatch({
+          cannedResponsesNoticeDismissed: true
+        })
+        inputRef.current.focus()
+      },
+    }).el,
     new ComposerActions({
       items: [],
       ref: composerActionsRef,
@@ -1835,7 +1856,9 @@ function createComposerView(props: {
         rows: 1,
         className: "composer-input",
         placeholder: placeholderText(),
+        value: store.getState().composerDrafts.get(props.chatId) || "",
         ref: inputRef,
+        oninput: onInput,
         onkeydown: onInputKeyDown,
         onkeyup: onInutKeyUp,
       }),
@@ -1879,7 +1902,7 @@ function createComposerView(props: {
   }))
 
   const disconnectStore = store.lazyConnect(
-    state => {
+    function (state) {
       const chat = state.chats.get(props.chatId)
 
       return {
@@ -1888,9 +1911,9 @@ function createComposerView(props: {
         chatGroupIds: chat?.access.group_ids
       }
     },
-    props => {
-      cannedResponses = props.cannedResponses
-      chatGroupIds = props.chatGroupIds || [0]
+    function (nextProps) {
+      cannedResponses = nextProps.cannedResponses
+      chatGroupIds = nextProps.chatGroupIds || [0]
       render()
     }
   )
@@ -1906,6 +1929,9 @@ function createComposerView(props: {
     modeSelectRef.current.onchange = null
     modeSelectRef.current = null!
 
+    cannedResponseNoticeRef.current.dispose()
+    cannedResponseNoticeRef.current = null!
+
     if (autoResize) {
       autoResize.dispose()
     }
@@ -1914,6 +1940,7 @@ function createComposerView(props: {
 
     inputRef.current.onkeydown = null
     inputRef.current.onkeyup = null
+    inputRef.current.oninput = null
     inputRef.current = null!
 
     if (sendButtonRef.current) {
@@ -1948,6 +1975,41 @@ function createComposerView(props: {
     input.setSelectionRange(start, start)
     autocompleteKey = ""
     autocompleteQuery = ""
+    saveDraft()
+    autoResize?.resize()
+  }
+
+  function saveDraft() {
+    const text = inputRef.current.value
+
+    store.dispatch(function (state) {
+      const composerDrafts = new Map(state.composerDrafts)
+      const composerModes = new Map(state.composerModes)
+
+      if (text) {
+        composerDrafts.set(props.chatId, text)
+        composerModes.set(props.chatId, store.getComposerMode(props.chatId, chatRoute))
+      }
+      else {
+        composerDrafts.delete(props.chatId)
+      }
+
+      return { composerDrafts, composerModes }
+    })
+  }
+
+  function updateAutocomplete() {
+    const input = inputRef.current
+    const autocomplete = helpers.extractAutocompleteQuery(input.value, input.selectionStart || 0)
+
+    autocompleteKey = autocomplete.key
+    autocompleteQuery = autocomplete.query
+  }
+
+  function onInput() {
+    saveDraft()
+    updateAutocomplete()
+    render()
   }
 
   function handleKeyDown(event: KeyboardEvent) {
@@ -1981,20 +2043,7 @@ function createComposerView(props: {
       return
     }
 
-    const value = inputRef.current.value
-    const selectionStart = inputRef.current.selectionStart || 0
-    const autocomplete = helpers.extractAutocompleteQuery(value, selectionStart)
-
-    autocompleteKey = autocomplete.key
-    autocompleteQuery = autocomplete.query
-
-    if (autocompleteKey.length > 0) {
-      composerActionsRef.current.handleKeyUp(event)
-    }
-
-    if (sendButtonRef.current) {
-      sendButtonRef.current.disabled = value.length === 0
-    }
+    updateAutocomplete()
 
     if (event.defaultPrevented) {
       return // Do nothing if event already handled
@@ -2015,6 +2064,10 @@ function createComposerView(props: {
     controller.sendTextMessage(props.chatId, text)
 
     inputRef.current.value = ""
+
+    saveDraft()
+    updateAutocomplete()
+    render()
 
     if (autoResize) {
       autoResize.resize()
@@ -2059,6 +2112,9 @@ function createComposerView(props: {
 
   function render() {
     const mode = store.getComposerMode(props.chatId, chatRoute)
+    const state = store.getState()
+
+    sendButtonRef.current.disabled = inputRef.current.value.trim().length === 0
 
     el.classList.toggle("composer--supervised", mode === "note")
 
@@ -2067,11 +2123,15 @@ function createComposerView(props: {
 
     inputRef.current.placeholder = placeholderText()
 
-    if (autocompleteKey.length > 0) {
+    if (state.cannedResponsesAuthorizationRequired || !autocompleteKey) {
+      composerActionsRef.current.setProps({ items: [] })
+      composerActionsRef.current.toggle(false)
+    }
+    else {
       const groupIds = helpers.unique([0], chatGroupIds)
 
       let items = groupIds
-        .map(groupId => cannedResponses[groupId])
+        .map(groupId => cannedResponses.get(groupId))
         .reduce<ComposerActionsListItem[]>((prev, curr) => {
           if (Array.isArray(curr)) {
             for (let i = 0; i < curr.length; i++) {
@@ -2183,6 +2243,96 @@ function createChatQuickActions(props: {
   }
 }
 
+type CannedResponseNotice = {
+  el: HTMLDivElement
+  dispose(): void
+}
+
+type CannedResponseNoticeProps = {
+  ref?: dom.Ref<CannedResponseNotice>
+  onGrant(): void
+  onDismiss(): void
+}
+
+function createCannedResponseNotice(
+  props: CannedResponseNoticeProps,
+  store = $Store(),
+): CannedResponseNotice {
+  const grantButtonRef = Ref<HTMLButtonElement>()
+  const dismisButtonRef = Ref<HTMLButtonElement>()
+  const {
+    cannedResponsesAuthorizationRequired,
+    cannedResponsesNoticeDismissed
+  } = store.getState()
+  const el = h("div", {
+    className: "canned-responses-notice",
+    hidden: !(
+      cannedResponsesAuthorizationRequired && !cannedResponsesNoticeDismissed
+    )
+  },
+    h("div", { role: "status" },
+      h("strong", {}, "Enable canned responses"),
+      h("p", {}, "Grant access to use public and personal canned responses.")
+    ),
+    h("div", { className: "canned-responses-notice-actions" },
+      h("button", {
+        ref: grantButtonRef,
+        type: "button",
+        className: "btn btn-sm",
+        textContent: "Grant access",
+        onclick: props.onGrant,
+      }),
+      h("button", {
+        ref: dismisButtonRef,
+        type: "button",
+        className: "btn btn-sm btn-secondary",
+        textContent: "Not now",
+        onclick: props.onDismiss
+      })
+    )
+  )
+
+  const disconnectStore = store.lazyConnect(
+    function (state) {
+      return {
+        cannedResponsesAuthorizationRequired: state.cannedResponsesAuthorizationRequired,
+        cannedResponsesNoticeDismissed: state.cannedResponsesNoticeDismissed,
+      }
+    },
+    function ({
+      cannedResponsesAuthorizationRequired,
+      cannedResponsesNoticeDismissed
+    }) {
+      el.hidden = !(
+        cannedResponsesAuthorizationRequired && !cannedResponsesNoticeDismissed
+      )
+    }
+  )
+
+  const view: CannedResponseNotice = {
+    el,
+    dispose
+  }
+
+  if (props?.ref) {
+    props.ref.current = view
+  }
+
+  return view
+
+  function dispose() {
+    disconnectStore()
+
+    grantButtonRef.current.onclick = null
+    grantButtonRef.current = null!
+
+    dismisButtonRef.current.onclick = null
+    dismisButtonRef.current = null!
+
+    el.remove()
+  }
+}
+
 interface ComposerActionsListItem {
   id: string
   title: string
@@ -2232,23 +2382,25 @@ class ComposerActions extends helpers.TypedEventEmitter<ComposerActionsEvents> {
   }
 
   handleKeyDown(event: KeyboardEvent) {
-    if (event.code === "ArrowDown") {
+    if (this.props.items.length === 0) {
+      return
+    }
+
+    if (event.key === "ArrowDown") {
       this.updateSelectedItem(1)
       this.render()
       event.preventDefault()
     }
 
-    if (event.code === "ArrowUp") {
+    if (event.key === "ArrowUp") {
       this.updateSelectedItem(-1)
       this.render()
       event.preventDefault()
     }
-  }
 
-  handleKeyUp(event: KeyboardEvent) {
-    if (event.code === "Enter") {
-      this.emit("selected", this.props.items[this.selectedItem])
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault()
+      this.emit("selected", this.props.items[this.selectedItem])
     }
   }
 
@@ -2793,7 +2945,7 @@ function RichMessageMessage(props: MessageViewProps<v35.agent.RichMessageEvent>)
 
     props.message.template_id === "quick_replies" && h("div", { className: "message-quick-replies" },
       ...props.message.elements.map(function (element) {
-        return f(
+        return Fragment({},
           element.title && h("div", { className: `message-bubble ${props.message.visibility === "agents" ? "message-bubble-note" : ""}` },
             !myMessage && props.author && (
               h("div", { className: "text-small text-secondary" }, props.author.name)
@@ -4132,7 +4284,7 @@ export function AgentsChatsList() {
     dom.toggleEl(emptyStateRef.current, props.agentsStatus === "loaded" && props.agents.length === 0)
     dom.toggleEl(agentsListRef.current, props.agentsStatus === "loaded" && props.agents.length > 0)
 
-    const agents = helpers.sortAgents(props.agents, props.routingStatuses).filter(function(agent) {
+    const agents = helpers.sortAgents(props.agents, props.routingStatuses).filter(function (agent) {
       return agent.id !== props.myProfileId
     })
 

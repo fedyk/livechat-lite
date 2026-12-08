@@ -107,13 +107,6 @@ export interface FileUploadModal {
   files: File[]
 }
 
-export interface CannedResponse {
-  id: number
-  group: number
-  tags: string[]
-  text: string
-}
-
 /** Transient global media preview, independent of the upload modal. */
 export interface MediaPreview {
   kind: "image" | "video"

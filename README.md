@@ -53,7 +53,7 @@ mapper
  - [ ] Commands
  - [ ] Parse UA
  - [ ] Keep refresh token
- - [ ] Personal canned responses
+ - [x] Personal canned responses
  - [ ] Add notes to customer
 
 ## Technical details

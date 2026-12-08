@@ -1,4 +1,4 @@
-import { getFileContentType } from "./helpers.js";
+import { ErrorWithType, getFileContentType, isCannedResponsesScopeError } from "./helpers.js";
 import { describe, equal, test } from "./test.js";
 
 describe("helpers", function () {
@@ -13,4 +13,10 @@ describe("helpers", function () {
       content_type: "video/webm",
     }), "video/webm")
   })
+})
+
+test(isCannedResponsesScopeError.name, function() {
+  equal(isCannedResponsesScopeError(new Error("test")), false)
+  equal(isCannedResponsesScopeError(new Error("Missing scope `canned_responses--groups:ro`")), false)
+  equal(isCannedResponsesScopeError(new ErrorWithType("Missing scope `canned_responses--groups:ro`", "authorization")), true)
 })

@@ -822,6 +822,26 @@ input.switch-checkbox:checked+label.switch-label:after {
   background: var(--note-background-color);
 }
 
+.canned-responses-notice {
+  margin: 10px 12px;
+  padding: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--border-radius);
+  background: var(--main-bg-color);
+  color: var(--main-text-color);
+  line-height: 1.4;
+}
+
+.canned-responses-notice p {
+  margin: 4px 0 10px;
+}
+
+.canned-responses-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .composer-file {
   position: relative;
   align-self: flex-end;

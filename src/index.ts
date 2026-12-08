@@ -60,6 +60,7 @@ export function initApp(p: Options) {
   }
 
   function dispose() {
+    listeners.removeAll()
     controller.dispose()
     chatRouter.dispose()
     store.dispose()
@@ -94,6 +95,8 @@ export function initApp(p: Options) {
     store.dispatch({ 
       credentials
     })
+
+    setStateToLocalStore(store.getState())
 
     const appView = createAppView()
     const target = document.getElementById("app")

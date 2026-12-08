@@ -1,4 +1,4 @@
-import { Credentials, CannedResponse } from "./types.js"
+import { Credentials } from "./types.js"
 import { ErrorWithType } from "./helpers.js"
 
 const host = "www.livechat-apps.com"
@@ -53,19 +53,6 @@ export namespace api {
       })
   }
 
-  export function getCannedResponse(accessToken: string, groupId: number, signal?: AbortSignal) {
-    return fetch(`https://${host}/lite/rest/canned_responses?group=${encodeURIComponent(groupId)}`, {
-      method: "GET",
-      headers: {
-        "authorization": `Bearer ${accessToken}`,
-        "content-type": "application/json",
-        "x-api-version": "2",
-        "x-region": getRegion(accessToken),
-      },
-      signal: signal
-    }).then(parseResponse<CannedResponse[]>)
-  }
-
   function getRequestHeaders(accessToken?: string) {
     const headers: Record<string, string> = {
       "content-type": "text/plain",
@@ -99,8 +86,4 @@ function parseResponse<T>(response: Response) {
 
     throw new ErrorWithType(message, type, response.status)
   })
-}
-
-function getRegion(accessToken: string) {
-  return accessToken?.split(":")[0] || "dal"
 }

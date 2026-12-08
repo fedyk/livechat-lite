@@ -14,7 +14,7 @@ import {
 import { Store } from "./store.js"
 import type * as types from "./types.js"
 import * as helpers from "./helpers.js"
-import { accounts, v35 } from "./livechat-api.js"
+import { accounts, v35, v36 } from "./livechat-api.js"
 import { createRef } from "./dom.js"
 import { mergeChats } from "./helpers.js"
 import { api } from "./api.js"
@@ -40,6 +40,7 @@ export function createController(options: ControllerOptions) {
     highlightEvent(eventId: string): void
   }>()
   let agentsRequest: Promise<void> | null = null
+  const cannedResponsesSyncs = new Map<number, Promise<void>>()
   let searchAbortController: AbortController | null = null
   let autoReconnect = true
   let reconnectAttempts = 0
@@ -54,6 +55,7 @@ export function createController(options: ControllerOptions) {
     assignChatToMe,
     cancelSearch,
     connect,
+    authorize,
     deactivateChat,
     deleteRecentSearchQuery,
     dispose,
@@ -215,6 +217,10 @@ export function createController(options: ControllerOptions) {
       )
 
       transitions.commit()
+
+      restoreSelectedChat().catch(function (err) {
+        console.warn(err)
+      })
 
       const [pinnedChatsErr] = await helpers.go(maybeSyncPinnedChats())
 
@@ -764,16 +770,20 @@ export function createController(options: ControllerOptions) {
 
     if (payload.type === "lc2" && payload.content.name === "canned_response_add") {
       const groupId = payload.content.group
-      const cannedResponse = payload.content.canned_response as types.CannedResponse
+      const cannedResponse = helpers.parseMulticastCannedResponse(
+        payload.content
+      )
 
       store.dispatch(function (state) {
-        const cannedResponses = Object.assign({}, state.cannedResponses)
+        const cannedResponses = new Map(state.cannedResponses)
+        const group = cannedResponses.get(groupId)
 
-        if (!cannedResponses[groupId]) {
-          return
+        if (group) {
+          group.push(cannedResponse)
         }
-
-        cannedResponses[groupId] = cannedResponses[groupId].concat(cannedResponse)
+        else {
+          cannedResponses.set(groupId, [cannedResponse])
+        }
 
         return {
           cannedResponses
@@ -783,25 +793,21 @@ export function createController(options: ControllerOptions) {
 
     if (payload.type === "lc2" && payload.content.name === "canned_response_update") {
       const groupId = payload.content.group
-      const cannedResponse = payload.content.canned_response as types.CannedResponse
+      const cannedResponse = helpers.parseMulticastCannedResponse(
+        payload.content
+      )
 
       store.dispatch(function (state) {
-        const cannedResponses = Object.assign({}, state.cannedResponses)
-
-        if (!cannedResponses[groupId]) {
-          return
-        }
-
-        cannedResponses[groupId] = cannedResponses[groupId].map(function (item) {
-          if (item.id === cannedResponse.id) {
-            return Object.assign({}, item, cannedResponse)
-          }
-          else {
-            return item
-          }
+        const cannedResponses = new Map(state.cannedResponses)
+        const group = (cannedResponses.get(groupId) || []).map(function (c) {
+          return c.id === cannedResponse.id ? cannedResponse : c
         })
 
-        return { cannedResponses }
+        cannedResponses.set(groupId, group)
+
+        return {
+          cannedResponses
+        }
       })
     }
 
@@ -810,17 +816,16 @@ export function createController(options: ControllerOptions) {
       const id = payload.content.canned_response.id
 
       return store.dispatch(function (state) {
-        const cannedResponses = Object.assign({}, state.cannedResponses)
-
-        if (!cannedResponses[groupId]) {
-          return
-        }
-
-        cannedResponses[groupId] = cannedResponses[groupId].filter(function (item) {
-          return item.id !== id
+        const cannedResponses = new Map(state.cannedResponses)
+        const group = (cannedResponses.get(groupId) || []).filter(function(c) {
+          return c.id !== id
         })
 
-        return { cannedResponses }
+        cannedResponses.set(groupId, group)
+
+        return {
+          cannedResponses
+        }
       })
     }
   }
@@ -1495,10 +1500,11 @@ export function createController(options: ControllerOptions) {
 
     const promises = [
       syncIncompleteThreadsAsync(chatId),
-      maybeSyncCannedResponses(groupId)
+      maybeSyncCannedResponses(0),
+      maybeSyncCannedResponses(groupId),
     ]
 
-    Promise.all(promises).catch(function (err) {
+    return Promise.all(promises).catch(function (err) {
       console.warn(err)
     })
   }
@@ -1908,24 +1914,72 @@ export function createController(options: ControllerOptions) {
   function maybeSyncCannedResponses(groupId: number, signal?: AbortSignal) {
     const state = store.getState()
 
-    if (state.cannedResponses[groupId]) {
+    if (state.cannedResponses.has(groupId) || state.cannedResponsesAuthorizationRequired) {
       return
     }
 
-    return syncCannedResponses(groupId, signal)
+    const pending = cannedResponsesSyncs.get(groupId)
+
+    if (pending) {
+      return pending
+    }
+
+    const sync = syncCannedResponses(groupId, signal).catch(function (err) {
+      if (helpers.isCannedResponsesScopeError(err)) {
+        return store.dispatch({
+          cannedResponsesAuthorizationRequired: true,
+          cannedResponsesNoticeDismissed: false,
+        })
+      }
+
+      throw err
+    }).finally(function () {
+      cannedResponsesSyncs.delete(groupId)
+    })
+
+    cannedResponsesSyncs.set(groupId, sync)
+
+    return sync
   }
 
   async function syncCannedResponses(groupId: number, signal?: AbortSignal) {
     const accessToken = await getAccessToken()
+    const cannedResponses: v36.conf.CannedResponse[] = []
+    let pageId: string | undefined
 
-    return api.getCannedResponse(accessToken, groupId, signal).then(function (cannedResponses) {
-      store.dispatch(function (state) {
-        return {
-          cannedResponses: Object.assign({}, state.cannedResponses, {
-            [groupId]: cannedResponses
-          })
-        }
-      })
+    do {
+      signal?.throwIfAborted()
+
+      if (store.getState().cannedResponsesAuthorizationRequired) {
+        return
+      }
+
+      const page = await v36.conf.listCannedResponses(accessToken, {
+        group_ids: [groupId],
+        include_private: true,
+        limit: 100,
+        page_id: pageId,
+      }, signal)
+
+      cannedResponses.push(...page.canned_responses)
+
+      pageId = page.next_page_id
+    } while (pageId)
+
+    signal?.throwIfAborted()
+
+    if (store.getState().cannedResponsesAuthorizationRequired) {
+      return
+    }
+
+    store.dispatch(function (state) {
+      const nextCannedResponse = new Map(state.cannedResponses)
+
+      nextCannedResponse.set(groupId, cannedResponses)
+
+      return {
+        cannedResponses: nextCannedResponse
+      }
     })
   }
 
@@ -2224,6 +2278,27 @@ export function createController(options: ControllerOptions) {
       client_id: options.clientId,
       redirect_uri: options.redirectUrl,
     }))
+  }
+
+  async function restoreSelectedChat() {
+    const chatId = store.getState().selectedChatId
+
+    if (!chatId) {
+      return
+    }
+
+    if (!store.getState().chats.has(chatId)) {
+      const token = await getAccessToken()
+      const chat = await v35.agent.getChat(token, { chat_id: chatId })
+      const transition = startChatTransition(chatId)
+
+      store.setIncomingChat(chat)
+      transition.commit()
+    }
+
+    if (store.getState().selectedChatId === chatId) {
+      await selectChat(chatId)
+    }
   }
 }
 

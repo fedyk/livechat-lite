@@ -1,6 +1,6 @@
 import { createInjector, getActiveThread, mapBy, mergeChat, mergeChats, mergeThreads, shallowEqual, updateThread } from "./helpers.js"
 import type * as t from "./types.js"
-import type { v35 } from "./livechat-api.js"
+import type { v35, v36 } from "./livechat-api.js"
 import { ProgressSignal } from "./services.js"
 import { Unsubscriber } from "./types.js"
 
@@ -38,9 +38,13 @@ export interface State {
   selectedAgentId: string | null
   selectedChatId: string | null
   composerModes: Map<string, t.ComposerMode>
+  composerDrafts: Map<string, string>
   myProfile: v35.agent.MyProfile | null
   license: v35.agent.License | null
-  cannedResponses: Record<number, t.CannedResponse[]>
+
+  cannedResponses: Map<number, v36.conf.CannedResponse[]>
+  cannedResponsesAuthorizationRequired: boolean
+  cannedResponsesNoticeDismissed: boolean
 
   selectedChatFolder: t.ChatFolder
 
@@ -112,6 +116,7 @@ export function createStore(initialState: Partial<State>) {
     selectedAgentId: null,
     selectedChatId: null,
     composerModes: new Map(),
+    composerDrafts: new Map(),
     selectedChatFolder: "all",
     supervisedChatIds: [],
     queuedChatIds: [],
@@ -131,7 +136,9 @@ export function createStore(initialState: Partial<State>) {
     inactiveChatsNextPageId: "",
     routingStatuses: new Map(),
     isUpdatingRoutingStatus: false,
-    cannedResponses: {},
+    cannedResponses: new Map(),
+    cannedResponsesAuthorizationRequired: false,
+    cannedResponsesNoticeDismissed: false,    
     chatGapStatuses: new Map(),
     threadSyncStatuses: new Map(),
     messageStatuses: new Map(),

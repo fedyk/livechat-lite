@@ -87,8 +87,17 @@ export function createElementNS<K extends keyof SVGElementTagNameMap>(
   return el
 }
 
-export function createFragment(...childNodes: Array<Node | string | undefined | null | false>) {
+export function createFragment(
+  attrs?: {
+    ref?: Ref<DocumentFragment>
+  },
+  ...childNodes: Array<Node | string | undefined | null | false>
+) {
   const fragment = document.createDocumentFragment()
+
+  if (attrs?.ref) {
+    attrs.ref.current = fragment
+  }
 
   if (childNodes) {
     for (let i = 0; i < childNodes.length; i++) {
