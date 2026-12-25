@@ -58,6 +58,7 @@ export function createCommandsView() {
   let progressEl: HTMLDivElement
   let emptyListEl: HTMLDivElement
   let visible = false
+  let allCommands: ICommand[] = []
   let commands: ICommand[] = []
   let active: ICommand | void
   let selected: ISelected | void
@@ -73,7 +74,7 @@ export function createCommandsView() {
   )
 
   document.addEventListener("keydown", keydownHandler)
-  inputEl.addEventListener("input", render)
+  inputEl.addEventListener("input", onInput)
   inputEl.addEventListener("blur", onInputBlur)
 
   render()
@@ -85,22 +86,18 @@ export function createCommandsView() {
   }
 
   function dispose() {
-    commands = []
+    setCommands([])
     selected = void 0
     render()
     document.removeEventListener("keydown", keydownHandler)
-    inputEl.removeEventListener("input", render)
+    inputEl.removeEventListener("input", onInput)
     el.remove()
   }
 
   function show(commandId?: string) {
     visible = true
-    commands = getCommands()
+    setCommands(getCommands())
     selected = void 0
-
-    if (commands.length > 0) {
-      active = commands[0]
-    }
 
     if (commandId) {
       const command = commands.find(c => c.id === commandId)
@@ -110,32 +107,37 @@ export function createCommandsView() {
       }
     }
 
-    inputEl.value = ""
-
     render()
 
     focusInput()
   }
 
+  function setCommands(items: ICommand[]) {
+    inputEl.value = ""
+    allCommands = items
+    commands = items
+    active = commands[0]
+  }
+
+  function onInput() {
+    commands = filterOutCommands(allCommands, inputEl.value)
+    active = commands[0]
+    render()
+  }
+
   function render() {
-    let data = commands
-
-    if (inputEl.value) {
-      data = filterOutCommands(data, inputEl.value)
-    }
-
     if (selected?.command?.placeholder) {
       inputEl.placeholder = selected.command.placeholder
     }
 
     el.classList.toggle("visible", visible)
     progressEl.classList.toggle("pending", selected?.status === "pending")
-    listEl.classList.toggle("d-none", data.length === 0 || selected?.status === "pending")
-    emptyListEl.classList.toggle("d-none", data.length > 0 || selected?.status === "pending")
+    listEl.classList.toggle("d-none", commands.length === 0 || selected?.status === "pending")
+    emptyListEl.classList.toggle("d-none", commands.length > 0 || selected?.status === "pending")
 
     list<ICommand, { view: ICommandView }>({
       target: listEl,
-      values: data,
+      values: commands,
       key: d => d?.id,
       enter(ctx) {
         ctx.view = createCommandView({
@@ -173,13 +175,30 @@ export function createCommandsView() {
   }
 
   function keydownHandler(event: KeyboardEvent) {
-    if (!visible) {
+    if (event.defaultPrevented || event.isComposing) {
+      return
+    }
+
+    const isOpenShortcut = event.metaKey !== event.ctrlKey &&
+      !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k"
+
+    if (!visible && !isOpenShortcut) {
       return
     }
 
     const state = $Store().getState()
 
-    if (state.mediaPreview) {
+    if (state.mediaPreview || state.openModal) {
+      return
+    }
+
+    if (isOpenShortcut) {
+      event.preventDefault()
+
+      if (!visible && !event.repeat) {
+        show()
+      }
+
       return
     }
 
@@ -265,7 +284,7 @@ export function createCommandsView() {
   }
 
   function selectCommand(command: ICommand) {
-    commands = []
+    setCommands([])
     selected = {
       command,
       status: "pending"
@@ -275,11 +294,7 @@ export function createCommandsView() {
 
     command.select().then(function (result) {
       if (result) {
-        commands = result
-
-        if (commands.length > 0) {
-          active = commands[0]
-        }
+        setCommands(result)
 
         if (selected) {
           selected.status = "idle"
@@ -289,6 +304,7 @@ export function createCommandsView() {
         visible = false
       }
     }, function (err) {
+      visible = false
       alert(err.message)
     }).finally(render)
   }
@@ -377,13 +393,12 @@ function createCommandView(props: ICommandViewProps) {
 
 function getCommands(): ICommand[] {
   const store = $Store()
-  const controller = $Controller()
   const commands: ICommand[] = []
   const state = store.getState()
   const selectedChatId = state.selectedChatId
 
   if (selectedChatId) {
-    const chatRoute = controller.getCurrentChatRoute(selectedChatId)
+    const chatRoute = $Controller().getCurrentChatRoute(selectedChatId)
 
     if (chatRoute === "my") {
       commands.push(createTransferCommand(selectedChatId))
@@ -417,7 +432,44 @@ function getCommands(): ICommand[] {
 
   commands.push(createColorModeCommand())
 
+  const { credentials, myProfile } = state
+  const licenseId = state.license?.id || credentials?.license_id
+
+  if (licenseId) {
+    commands.push(createCopyCommand("license_id", "Copy License ID", String(licenseId)))
+  }
+
+  if (credentials?.organization_id) {
+    commands.push(createCopyCommand(
+      "organization_id",
+      "Copy Organization ID",
+      credentials.organization_id
+    ))
+  }
+
+  if (credentials?.account_id) {
+    commands.push(createCopyCommand("account_id", "Copy my account ID", credentials.account_id))
+  }
+
+  if (myProfile?.email) {
+    commands.push(createCopyCommand("account_email", "Copy my account email", myProfile.email))
+  }
+
   return commands
+}
+
+function createCopyCommand(field: string, title: string, value: string): ICommand {
+  return {
+    id: `copy_${field}_command`,
+    title,
+    async select() {
+      if (!navigator.clipboard) {
+        throw new Error("Clipboard access is unavailable in this browser.")
+      }
+
+      await navigator.clipboard.writeText(value)
+    }
+  }
 }
 
 function createTransferCommand(chatId: string): ICommand {
@@ -627,12 +679,7 @@ function filterOutCommands(commands: ICommand[], query: string): ICommand[] {
 
     highlight = c.title.slice(0, index) + "<mark>" + c.title.slice(index, index + length) + `</mark>` + c.title.slice(index + length)
 
-    results.push({
-      id: c.id,
-      title: c.title,
-      highlight: highlight,
-      select: c.select,
-    })
+    results.push({ ...c, highlight })
   }
 
   return results
